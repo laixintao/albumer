@@ -24,13 +24,20 @@ enum PlaybackIdentity {
         }
         // Cross-release matches need a unique title, matching artists, and near-identical duration.
         let names = Set(item.artists.map { normalized($0.name) }.filter { !$0.isEmpty })
-        let metadata = tracks.indices.filter { index in
+        let candidates = tracks.indices.filter { index in
             let track = tracks[index]
             return !names.isEmpty && names == Set(track.artists.map { normalized($0.name) })
-                && normalized(track.name) == normalized(item.name)
                 && item.durationMS > 0 && abs(track.durationMS - item.durationMS) <= 2000
         }
+        let metadata = candidates.filter { normalized(tracks[$0].name) == normalized(item.name) }
         if metadata.count == 1 { return metadata[0] }
+        // Spotify may substitute a Visualiser single without providing linked_from.
+        // Keep exact titles ahead of this fallback and never strip recording versions (live, remix, etc.).
+        if metadata.isEmpty {
+            let title = recordingTitle(item.name)
+            let equivalent = candidates.filter { !title.isEmpty && recordingTitle(tracks[$0].name) == title }
+            if equivalent.count == 1 { return equivalent[0] }
+        }
         // Only use a disc-local position when an identifier is missing, in the same release.
         if item.albumID == albumID, let number = item.trackNumber {
             return tracks.indices.first {
@@ -40,6 +47,13 @@ enum PlaybackIdentity {
             }
         }
         return nil
+    }
+
+    private static func recordingTitle(_ value: String) -> String {
+        normalized(value).replacingOccurrences(
+            of: #"\s+(?:[-–—]\s*(?:official\s+)?visuali[sz]er|\((?:official\s+)?visuali[sz]er\)|\[(?:official\s+)?visuali[sz]er\])$"#,
+            with: "", options: .regularExpression
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func normalized(_ value: String) -> String {

@@ -454,6 +454,58 @@ final class AppModelTests: XCTestCase {
         controller.reset()
     }
 
+    func testVisualiserSinglePreservesAlbumControlsProgressAndResume() async throws {
+        for preloadTracks in [false, true] {
+            let artist = Artist(name: "Glass Animals", id: "glass-animals")
+            let full = Album(id: "human-being", name: "How To Be A Human Being", artists: [artist], albumType: "album",
+                             images: [], releaseDate: "2016", totalTracks: 11)
+            let single = Album(id: "visualiser", name: "Mama's Gun (Visualiser)", artists: [artist], albumType: "single",
+                               images: [], releaseDate: "2023", totalTracks: 1)
+            let albumTracks = (1...11).map {
+                AlbumTrack(spotifyID: "album-song-\($0)", name: $0 == 5 ? "Mama's Gun" : "Song \($0)", artists: [artist],
+                           durationMS: $0 == 5 ? 266000 : 180000, trackNumber: $0, discNumber: 1)
+            }
+            let service = LibraryService([full])
+            await service.setTracks(albumTracks)
+            await service.setDevices([device("mac")])
+            await service.setPlayback(PlaybackSnapshot(device: device("mac"), isPlaying: true, progressMS: 42000,
+                item: PlaybackTrack(id: "single-song", name: "Mama's Gun - Visualiser", artists: [artist], durationMS: 266500,
+                                    trackNumber: 1, discNumber: 1, album: single),
+                context: PlaybackContext(type: "album", uri: full.albumID.uri)))
+            let model = AppModel(service: service)
+            model.connection = .connected
+            model.selectedAlbum = full
+            if preloadTracks { await model.loadTracks(full) }
+            await model.refreshPlayback()
+            try await waitUntil { model.resumeStart(for: full) == AlbumPlaybackStart(trackIndex: 4, positionMS: 42000) }
+            await model.loadTracks(full)
+            XCTAssertEqual(model.playingAlbumID, full.albumID)
+            XCTAssertEqual(PlaybackIdentity.trackIndex(try XCTUnwrap(model.playback?.item), in: model.tracks,
+                                                       albumID: full.albumID), 4)
+            XCTAssertEqual(model.dockPlaybackInfo.album, full.name)
+            XCTAssertEqual(model.dockPlaybackInfo.counter, "5/11")
+            XCTAssertEqual(model.dockPlaybackInfo.year, 2016)
+
+            await model.play(full)
+            XCTAssertEqual(model.playback?.isPlaying, false)
+            await model.play(full)
+            XCTAssertEqual(model.playback?.isPlaying, true)
+            XCTAssertEqual(model.playback?.item?.id, "single-song")
+            XCTAssertEqual(model.playback?.progressMS, 42000)
+            await model.seek(in: full, to: 780000)
+            XCTAssertEqual(model.playback?.progressMS, 60000)
+            XCTAssertEqual(model.resumeStart(for: full), AlbumPlaybackStart(trackIndex: 4, positionMS: 60000))
+            let startsBeforeTrackChange = await service.starts
+            XCTAssertTrue(startsBeforeTrackChange.isEmpty, "Pause, resume and same-track seeks must not restart the album")
+
+            await model.seek(in: full, to: 996000)
+            let starts = await service.starts
+            XCTAssertEqual(starts, [AlbumPlaybackStart(trackIndex: 5, positionMS: 10000)])
+            XCTAssertEqual(model.resumeStart(for: full), AlbumPlaybackStart(trackIndex: 5, positionMS: 10000))
+            XCTAssertNil(model.notice)
+        }
+    }
+
     func testDockPauseControlsCurrentPlaybackWithoutStartingBrowsedAlbum() async {
         let service = LibraryService([])
         let model = AppModel(service: service)

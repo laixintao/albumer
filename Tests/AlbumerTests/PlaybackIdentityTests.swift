@@ -56,6 +56,78 @@ final class PlaybackIdentityTests: XCTestCase {
         XCTAssertEqual(PlaybackIdentity.albumID(for: unrelated, contextTracks: tracks), single.albumID)
     }
 
+    func testVisualiserReleaseMatchesAlbumTrackAndTimeline() throws {
+        var state = state(id: "visualiser-single", name: "Song 5 - Visualiser")
+        state.progressMS = 42000
+        XCTAssertEqual(PlaybackIdentity.trackIndex(state.item!, in: tracks, albumID: record.albumID), 4)
+        XCTAssertEqual(PlaybackIdentity.albumID(for: state, contextTracks: tracks), record.albumID)
+        XCTAssertEqual(TrackAnnouncement(state: state, album: record, tracks: tracks)?.counter, "5/10")
+        let dock = DockPlaybackInfo(playback: state, album: record, tracks: tracks, connected: true, busy: false)
+        XCTAssertEqual(dock.album, record.name)
+        XCTAssertEqual(dock.counter, "5/10")
+        let timeline = try XCTUnwrap(AlbumTimeline(tracks: tracks, expectedTrackCount: 10))
+        XCTAssertEqual(timeline.positionMS(for: state, albumID: record.albumID, at: state.receivedAt), 762000)
+    }
+
+    func testVisualiserSuffixVariantsAreMatchedInEitherRelease() {
+        for name in ["Song 5 - Visualiser", "Song 5 (Visualizer)", "Song 5 [Visualiser]",
+                     "  SONG 5 – Official Visualizer  ", "Song 5 — Visualiser"] {
+            let item = state(id: "visualiser-single", name: name).item!
+            XCTAssertEqual(PlaybackIdentity.trackIndex(item, in: tracks, albumID: record.albumID), 4, name)
+            let alternate = AlbumTrack(spotifyID: "album-visualiser", name: name, artists: [artist],
+                                       durationMS: 180000, trackNumber: 5, discNumber: 1)
+            XCTAssertEqual(PlaybackIdentity.trackIndex(state(id: "single-edition").item!, in: [alternate],
+                                                       albumID: record.albumID), 0, name)
+        }
+    }
+
+    func testVisualiserMatchStillRequiresArtistsDurationAndUniqueCandidate() {
+        let item = state(id: "visualiser-single", name: "Song 5 - Visualiser").item!
+        for (artists, duration) in [([artist], 183000), ([artist], 0), ([], 180000),
+                                    ([Artist(name: "Other Artist")], 180000),
+                                    ([artist, Artist(name: "Guest")], 180000)] {
+            let candidate = AlbumTrack(spotifyID: "candidate", name: "Song 5", artists: artists,
+                                       durationMS: duration, trackNumber: 1, discNumber: 1)
+            XCTAssertNil(PlaybackIdentity.trackIndex(item, in: [candidate], albumID: record.albumID))
+        }
+        let duplicate = AlbumTrack(spotifyID: "duplicate", name: "Song 5 (Visualizer)", artists: [artist],
+                                   durationMS: 180000, trackNumber: 11, discNumber: 1)
+        XCTAssertNil(PlaybackIdentity.trackIndex(item, in: tracks + [duplicate], albumID: record.albumID))
+        XCTAssertEqual(PlaybackIdentity.albumID(for: state(id: "visualiser-single", name: item.name),
+                                                contextTracks: tracks + [duplicate]), single.albumID)
+    }
+
+    func testExactTitleWinsBeforeVisualiserFallback() {
+        let exact = AlbumTrack(spotifyID: "album-visualiser", name: "Song 5 - Visualiser", artists: [artist],
+                               durationMS: 180000, trackNumber: 11, discNumber: 1)
+        let item = state(id: "visualiser-single", name: exact.name).item!
+        XCTAssertEqual(PlaybackIdentity.trackIndex(item, in: tracks + [exact], albumID: record.albumID), 10)
+    }
+
+    func testRecordingVersionsAndMeaningfulTitlePartsRemainDistinct() {
+        for name in ["Song 5 - Live", "Song 5 (Remix)", "Song 5 - Acoustic", "Song 5 (Radio Edit)",
+                     "Song 5 - Remastered", "Song 5 (Instrumental)", "Song 5 - Sped Up",
+                     "Song 5 - Live Visualiser", "Song 5 (Live) - Visualiser", "Song 5 - Visualiser Remix",
+                     "Song 5 (Part II)", "Song 5 - Visualiser Theme"] {
+            let state = state(id: "other-version", name: name)
+            XCTAssertNil(PlaybackIdentity.trackIndex(state.item!, in: tracks, albumID: record.albumID), name)
+            XCTAssertEqual(PlaybackIdentity.albumID(for: state, contextTracks: tracks), single.albumID, name)
+        }
+    }
+
+    func testVisualiserSingleWithoutAlbumContextDoesNotBecomeBrowsedAlbum() {
+        for context in [nil, PlaybackContext(type: "playlist", uri: "spotify:playlist:mix"),
+                        PlaybackContext(type: "album", uri: single.albumID.uri)] {
+            var state = state(id: "visualiser-single", name: "Song 5 - Visualiser")
+            state.context = context
+            XCTAssertEqual(PlaybackIdentity.albumID(for: state), single.albumID)
+            XCTAssertEqual(TrackAnnouncement(state: state, album: single, tracks: [])?.counter, "1/1")
+            let timeline = AlbumTimeline(tracks: tracks, expectedTrackCount: 10)
+            state.progressMS = 42000
+            XCTAssertNil(timeline?.positionMS(for: state, albumID: record.albumID))
+        }
+    }
+
     func testUnknownContextDoesNotBorrowSingleCoverOrTrackOne() {
         let toast = TrackAnnouncement(state: state(), album: nil, tracks: [])
         XCTAssertEqual(toast?.albumID, record.albumID)
