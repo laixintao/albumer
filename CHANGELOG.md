@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.6 — 2026-12-07
+
+[Release notes](docs/releases/v1.0.6.md)
+
+- test: synchronize library reads in recommendation prompt tests (`e64711f`)
+- fix: recognize visualiser singles in album playback (`f5b2459`)
+- feat: resume album playback and restore listening features (`17a6360`)
+- fix: wait for newly created release drafts to become visible (`ca77a81`)
+
 ## 1.0.5 — 2026-11-23
 
 [Release notes](docs/releases/v1.0.5.md)
