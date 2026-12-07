@@ -8,6 +8,8 @@ private actor LibraryService: SpotifyService {
     var albums: [Album]
     var failure: SpotifyError?
     var requestCount = 0
+    private var holdNextPage = false
+    private var heldPage: CheckedContinuation<Void, Never>?
     var albumRequestCount = 0
     let delay: Duration
     let pageSize: Int
@@ -40,8 +42,19 @@ private actor LibraryService: SpotifyService {
     func update(_ albums: [Album], failure: SpotifyError? = nil) {
         self.albums = albums; self.failure = failure
     }
+    func holdNextLibraryPage() { holdNextPage = true }
+    func hasHeldPage() -> Bool { heldPage != nil }
+    func releaseLibraryPage() {
+        let continuation = heldPage
+        heldPage = nil
+        continuation?.resume()
+    }
     func savedAlbums(offset: Int) async throws -> AlbumPage {
         requestCount += 1
+        if holdNextPage {
+            holdNextPage = false
+            await withCheckedContinuation { heldPage = $0 }
+        }
         if delay != .zero { try await Task.sleep(for: delay) }
         if let failure { throw failure }
         return AlbumPage(albums: Array(albums.dropFirst(offset).prefix(pageSize)), nextOffset: offset + pageSize < albums.count ? offset + pageSize : nil, total: albums.count)
@@ -720,25 +733,29 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(newCount, count, "A complete local library can be copied without network access")
     }
     func testRecommendationPromptDiscardsPreviousAccountAfterSessionChanges() async throws {
-        let service = LibraryService([album("Private One"), album("Private Two")], delay: .milliseconds(40), pageSize: 1)
+        let service = LibraryService([album("Private One"), album("Private Two")], pageSize: 1)
         let model = AppModel(service: service)
         model.connection = .connected
         await model.loadPage(offset: 0)
+        await service.holdNextLibraryPage()
         let task = Task { try await model.makeRecommendationPrompt() }
-        try await waitUntil { await service.requestCount == 2 }
+        try await waitUntil { await service.hasHeldPage() }
         await model.enterDemo()
         model.setForeground(false)
+        await service.releaseLibraryPage()
         do { _ = try await task.value; XCTFail("Do not return the old account's favorites for copying") }
         catch { XCTAssertTrue(error is CancellationError) }
     }
     func testRecommendationPromptRequiresNewSnapshotWhenCollectionChangesWhileLoading() async throws {
-        let service = LibraryService([album("One"), album("Two")], delay: .milliseconds(40), pageSize: 1)
+        let service = LibraryService([album("One"), album("Two")], pageSize: 1)
         let model = AppModel(service: service)
         model.connection = .connected
         await model.loadPage(offset: 0)
+        await service.holdNextLibraryPage()
         let task = Task { try await model.makeRecommendationPrompt() }
-        try await waitUntil { await service.requestCount == 2 }
+        try await waitUntil { await service.hasHeldPage() }
         await model.toggleSaved(album("One"))
+        await service.releaseLibraryPage()
         do { _ = try await task.value; XCTFail("The prompt must not include a favorite removed during loading") }
         catch {
             guard case .collectionChanged = error as? RecommendationPromptError else { return XCTFail("Unexpected error: \(error)") }
